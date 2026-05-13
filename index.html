@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>畢氏定理忍者 - 切斜邊！</title>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: #2c3e50;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none;
+            -webkit-user-select: none; /* 防止 iPad 選取文字 */
+            user-select: none;
+        }
+        canvas {
+            display: block;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        .hud {
+            position: absolute;
+            top: 20px;
+            font-size: 24px;
+            font-weight: bold;
+            color: #fff;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+        }
+        #score { left: 20px; color: #f1c40f; }
+        #time { left: 50%; transform: translateX(-50%); color: #34db98; font-size: 28px;}
+        #lives { right: 20px; color: #e74c3c; }
+        
+        #overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.7);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            pointer-events: auto;
+        }
+        h1 { color: #fff; margin-bottom: 10px; text-shadow: 0 0 10px #f1c40f; text-align: center; }
+        p { color: #ecf0f1; font-size: 18px; text-align: center; margin-bottom: 30px; max-width: 80%; line-height: 1.5; }
+        button {
+            padding: 15px 40px;
+            font-size: 24px;
+            font-weight: bold;
+            color: white;
+            background-color: #e67e22;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            box-shadow: 0 5px 15px rgba(230, 126, 34, 0.4);
+            transition: transform 0.1s, background-color 0.2s;
+            touch-action: manipulation; 
+        }
+        button:hover { background-color: #d35400; transform: scale(1.05); }
+        button:active { transform: scale(0.95); }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+    
+    <div id="ui-layer">
+        <div id="score" class="hud">分數: <span id="scoreVal">0</span></div>
+        <div id="time" class="hud">⏱️ <span id="timeVal">30</span>s</div>
+        <div id="lives" class="hud">生命: <span id="livesVal">❤️❤️❤️</span></div>
+    </div>
+
+    <div id="overlay">
+        <h1 id="titleText">畢氏定理忍者</h1>
+        <p id="descText"><b>限時 30 秒</b>，尋找直角三角形的斜邊！<br>請看準直角的位置，準確切開三角形的<b>「斜邊」</b>。<br>切錯邊（切到兩股）或是<span style="color:#e74c3c; font-weight:bold;">漏掉未切</span>都會扣生命值喔！</p>
+        <button id="startBtn">開始遊戲</button>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    let width, height;
+    function resize() {
+        width = canvas.width = window.innerWidth;
+        height = canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    let score = 0;
+    let lives = 3;
+    let timeLeft = 30; 
+    let timerInterval = null; 
+    let isPlaying = false;
+    let triangles = [];
+    let trails = [];
+    let isSwiping = false;
+    let lastPoint = null;
+    let spawnTimer = 0;
+
+    const scoreVal = document.getElementById('scoreVal');
+    const timeVal = document.getElementById('timeVal'); 
+    const livesVal = document.getElementById('livesVal');
+    const overlay = document.getElementById('overlay');
+    const startBtn = document.getElementById('startBtn');
+    const titleText = document.getElementById('titleText');
+
+    function ccw(A, B, C) { return (C.y - A.y) * (B.x - A.x) > (B.y - A.y) * (C.x - A.x); }
+    function intersect(A, B, C, D) {
+        return ccw(A, C, D) !== ccw(B, C, D) && ccw(A, B, C) !== ccw(A, B, D);
+    }
+
+    class Triangle {
+        constructor() {
+            this.x = Math.random() * (width - 200) + 100;
+            this.y = height + 100;
+            
+            this.a = Math.random() * 80 + 60; 
+            this.b = Math.random() * 80 + 60; 
+            
+            this.flipX = Math.random() > 0.5 ? 1 : -1;
+            this.flipY = Math.random() > 0.5 ? 1 : -1;
+            this.a *= this.flipX;
+            this.b *= this.flipY;
+
+            this.vx = (Math.random() - 0.5) * 3;     
+            this.vy = -(Math.random() * 4 + 10);     
+            this.gravity = 0.15;                     
+            this.vAngle = (Math.random() - 0.5) * 0.05; 
+
+            this.angle = Math.random() * Math.PI * 2;
+
+            this.active = true;
+            this.status = 'normal'; 
+            this.alpha = 1;
+        }
+
+        getWorldVertices() {
+            let cx = this.a / 3;
+            let cy = this.b / 3;
+
+            let localV1 = { x: -cx, y: -cy }; 
+            let localV2 = { x: this.a - cx, y: -cy };
+            let localV3 = { x: -cx, y: this.b - cy };
+
+            const transform = (p) => {
+                return {
+                    x: this.x + p.x * Math.cos(this.angle) - p.y * Math.sin(this.angle),
+                    y: this.y + p.x * Math.sin(this.angle) + p.y * Math.cos(this.angle)
+                };
+            };
+
+            return {
+                v1: transform(localV1),
+                v2: transform(localV2),
+                v3: transform(localV3)
+            };
+        }
+
+        update() {
+            if (!this.active) return; 
+
+            if (this.status === 'normal') {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += this.gravity;
+                this.angle += this.vAngle;
+
+                if (this.y > height + 150 && this.vy > 0) {
+                    this.active = false;
+                    loseLife(); 
+                }
+            } else {
+                this.alpha -= 0.05;
+                if (this.alpha <= 0) this.active = false;
+            }
+        }
+
+        draw() {
+            if (!this.active) return;
+            
+            ctx.save();
+            ctx.globalAlpha = this.alpha;
+            ctx.translate(this.x, this.y);
+            ctx.rotate(this.angle);
+            
+            let cx = this.a / 3;
+            let cy = this.b / 3;
+            ctx.translate(-cx, -cy);
+
+            ctx.beginPath();
+            ctx.moveTo(0, 0); 
+            ctx.lineTo(this.a, 0);
+            ctx.lineTo(0, this.b);
+            ctx.closePath();
+
+            if (this.status === 'sliced_right') {
+                ctx.fillStyle = '#2ecc71'; 
+            } else if (this.status === 'sliced_wrong') {
+                ctx.fillStyle = '#e74c3c'; 
+            } else {
+                ctx.fillStyle = '#3498db'; 
+                ctx.strokeStyle = '#ecf0f1';
+                ctx.lineWidth = 3;
+                ctx.stroke();
+            }
+            ctx.fill();
+
+            let signSize = 15;
+            let dirX = this.a > 0 ? 1 : -1;
+            let dirY = this.b > 0 ? 1 : -1;
+            
+            ctx.beginPath();
+            ctx.moveTo(signSize * dirX, 0);
+            ctx.lineTo(signSize * dirX, signSize * dirY);
+            ctx.lineTo(0, signSize * dirY);
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            if (this.status === 'sliced_wrong') {
+                ctx.fillStyle = '#fff';
+                ctx.font = '30px Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('❌', cx, cy);
+            } else if (this.status === 'sliced_right') {
+                ctx.fillStyle = '#fff';
+                ctx.font = '30px Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('✅', cx, cy);
+            }
+
+            ctx.restore();
+        }
+
+        checkSlice(swipeStart, swipeEnd) {
+            if (this.status !== 'normal') return;
+
+            let pts = this.getWorldVertices();
+
+            let hitHypotenuse = intersect(swipeStart, swipeEnd, pts.v2, pts.v3);
+            let hitLeg1 = intersect(swipeStart, swipeEnd, pts.v1, pts.v2);
+            let hitLeg2 = intersect(swipeStart, swipeEnd, pts.v1, pts.v3);
+
+            if (hitHypotenuse) {
+                if (hitLeg1 || hitLeg2) {
+                    this.status = 'sliced_wrong';
+                    loseLife();
+                } else {
+                    this.status = 'sliced_right';
+                    addScore();
+                }
+            } else if (hitLeg1 || hitLeg2) {
+                this.status = 'sliced_wrong';
+                loseLife();
+            }
+        }
+    }
+
+    function addTrail(x, y) {
+        trails.push({ x: x, y: y, life: 1.0 });
+        if (trails.length > 15) trails.shift(); 
+    }
+
+    function updateDrawTrails() {
+        if (trails.length < 2) return;
+        
+        ctx.beginPath();
+        ctx.moveTo(trails[0].x, trails[0].y);
+        for (let i = 1; i < trails.length; i++) {
+            ctx.lineTo(trails[i].x, trails[i].y);
+        }
+        
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(236, 240, 241, 0.8)';
+        ctx.lineWidth = 6;
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = '#fff';
+        ctx.stroke();
+        ctx.shadowBlur = 0; 
+
+        for (let i = trails.length - 1; i >= 0; i--) {
+            trails[i].life -= 0.1;
+            if (trails[i].life <= 0) trails.splice(i, 1);
+        }
+    }
+
+    function addScore() {
+        score += 10;
+        scoreVal.innerText = score;
+    }
+
+    function loseLife() {
+        lives--;
+        let hearts = '';
+        for(let i=0; i<3; i++) hearts += (i < lives) ? '❤️' : '🖤';
+        livesVal.innerText = hearts;
+
+        if (lives <= 0) {
+            gameOver('dead');
+        }
+    }
+
+    function countdown() {
+        if (!isPlaying) return;
+        timeLeft--;
+        timeVal.innerText = timeLeft;
+        
+        if (timeLeft <= 10) {
+            document.getElementById('time').style.color = '#e74c3c';
+        }
+
+        if (timeLeft <= 0) {
+            gameOver('timeout');
+        }
+    }
+
+    function gameOver(reason) {
+        isPlaying = false;
+        clearInterval(timerInterval); 
+
+        if (reason === 'timeout') {
+            titleText.innerText = '⏰ 時間到！';
+            titleText.style.color = '#34db98';
+        } else {
+            titleText.innerText = '💔 生命耗盡';
+            titleText.style.color = '#e74c3c';
+        }
+        
+        document.getElementById('descText').innerHTML = `你的分數是: <b>${score}</b><br>記住：斜邊是直角三角形中最長的那一條，並且在直角的對面！`;
+        startBtn.innerText = '重新開始';
+        overlay.style.display = 'flex';
+    }
+
+    function startGame() {
+        if (isPlaying) return; 
+        score = 0;
+        lives = 3;
+        timeLeft = 30; 
+        
+        scoreVal.innerText = score;
+        livesVal.innerText = '❤️❤️❤️';
+        timeVal.innerText = timeLeft;
+        document.getElementById('time').style.color = '#34db98'; 
+        
+        triangles = [];
+        trails = [];
+        spawnTimer = 0;
+        isPlaying = true;
+        overlay.style.display = 'none';
+        
+        if(timerInterval) clearInterval(timerInterval);
+        timerInterval = setInterval(countdown, 1000);
+
+        gameLoop();
+    }
+
+    startBtn.addEventListener('click', startGame);
+    startBtn.addEventListener('touchstart', (e) => {
+        e.stopPropagation(); 
+        startGame();
+    }, {passive: false});
+
+    window.addEventListener('mousedown', (e) => {
+        if (e.target.tagName.toLowerCase() === 'button') return;
+        isSwiping = true;
+        lastPoint = { x: e.clientX, y: e.clientY };
+        addTrail(e.clientX, e.clientY);
+    });
+    window.addEventListener('mousemove', (e) => {
+        if (!isSwiping || !isPlaying) return;
+        let currentPoint = { x: e.clientX, y: e.clientY };
+        addTrail(e.clientX, e.clientY);
+
+        triangles.forEach(t => {
+            t.checkSlice(lastPoint, currentPoint);
+        });
+        
+        lastPoint = currentPoint;
+    });
+    window.addEventListener('mouseup', () => { isSwiping = false; trails = []; });
+
+    window.addEventListener('touchstart', (e) => {
+        if (e.target.tagName.toLowerCase() === 'button') return;
+
+        e.preventDefault(); 
+        isSwiping = true;
+        let touch = e.touches[0];
+        lastPoint = { x: touch.clientX, y: touch.clientY };
+        addTrail(touch.clientX, touch.clientY);
+    }, {passive: false});
+    
+    window.addEventListener('touchmove', (e) => {
+        if (e.target.tagName.toLowerCase() === 'button') return;
+
+        e.preventDefault();
+        if (!isSwiping || !isPlaying) return;
+        let touch = e.touches[0];
+        let currentPoint = { x: touch.clientX, y: touch.clientY };
+        addTrail(touch.clientX, touch.clientY);
+
+        triangles.forEach(t => {
+            t.checkSlice(lastPoint, currentPoint);
+        });
+        
+        lastPoint = currentPoint;
+    }, {passive: false});
+
+    window.addEventListener('touchend', () => { isSwiping = false; trails = []; });
+
+    function gameLoop() {
+        if (!isPlaying) return;
+
+        ctx.clearRect(0, 0, width, height);
+
+        spawnTimer++;
+        
+        // 【動態難度邏輯】: 經過時間越多，生成速度越快
+        // elapsedTime 範圍從 0 (剛開始) 到 30 (結束)
+        let elapsedTime = 30 - timeLeft; 
+        // 剛開始大約 80 幀生成一次，最後縮短到約 40 幀生成一次
+        let spawnRate = 80 - (elapsedTime / 30) * 40; 
+        
+        if (spawnTimer > spawnRate) {
+            spawnTimer = 0;
+            
+            // 決定這次要拋出多少個三角形 (最多 3 個)
+            let spawnCount = 1;
+            let rand = Math.random();
+
+            if (timeLeft <= 10) {
+                // 最後 10 秒高強度: 30% 機率出 3 個，40% 機率出 2 個
+                if (rand < 0.3) spawnCount = 3;
+                else if (rand < 0.7) spawnCount = 2;
+                else spawnCount = 1;
+            } else if (timeLeft <= 20) {
+                // 剩下 20~10 秒中等強度: 30% 機率出 2 個
+                if (rand < 0.3) spawnCount = 2;
+                else spawnCount = 1;
+            } else {
+                // 剛開始 30~20 秒低強度: 極低機率出 2 個
+                if (rand < 0.1) spawnCount = 2;
+                else spawnCount = 1;
+            }
+
+            // 拋出三角形
+            for (let i = 0; i < spawnCount; i++) {
+                let t = new Triangle();
+                // 如果同時拋出多個，給予些微的初始位移與速度差異，避免完全重疊在一起
+                if (i > 0) {
+                    t.x += (Math.random() - 0.5) * 60; // 左右錯開
+                    t.vx += (Math.random() - 0.5) * 2; // 水平速度錯開
+                    t.vy += (Math.random() - 0.5) * 2; // 垂直力度錯開
+                }
+                triangles.push(t);
+            }
+        }
+
+        for (let i = triangles.length - 1; i >= 0; i--) {
+            let t = triangles[i];
+            t.update();
+            t.draw();
+            
+            if (!t.active) {
+                triangles.splice(i, 1);
+            }
+        }
+
+        updateDrawTrails();
+
+        requestAnimationFrame(gameLoop);
+    }
+
+    ctx.clearRect(0, 0, width, height);
+
+</script>
+</body>
+</html>
